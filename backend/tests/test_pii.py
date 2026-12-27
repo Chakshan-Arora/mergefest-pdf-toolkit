@@ -440,6 +440,56 @@ class TestWorkflowAdminSearchAndMigration:
         assert search_pages("Hostel") != []
         assert search_pages("9876543210") == []
 
+    def test_admin_replace_approved_file_with_corrupt_pdf_stays_needs_review(
+        self, admin_client, client, settings
+    ):
+        settings.PDF_TOOLKIT_USE_CELERY = False
+        first_pdf = _build_pdf_with_pages(["Coordinator Mobile: 9876543210"])
+        doc = Document.objects.create(
+            title="Approved Notice",
+            file=ContentFile(first_pdf, name="v1.pdf"),
+            publish_status=PublishStatus.PENDING,
+        )
+        index_document(doc)
+        doc.pii_findings.update(is_fine=True)
+        doc.publish_status = PublishStatus.APPROVED
+        doc.save(update_fields=["publish_status"])
+
+        pages = list(doc.pages.all())
+        findings = list(doc.pii_findings.all())
+        data = {
+            "title": doc.title,
+            "file": SimpleUploadedFile(
+                "corrupt.pdf",
+                b"%PDF-1.4 this is not really a pdf",
+                content_type="application/pdf",
+            ),
+            "pages-TOTAL_FORMS": str(len(pages)),
+            "pages-INITIAL_FORMS": str(len(pages)),
+            "pii_findings-TOTAL_FORMS": str(len(findings)),
+            "pii_findings-INITIAL_FORMS": str(len(findings)),
+        }
+        for i, page in enumerate(pages):
+            data[f"pages-{i}-id"] = str(page.pk)
+            data[f"pages-{i}-document"] = str(doc.pk)
+        for i, finding in enumerate(findings):
+            data[f"pii_findings-{i}-id"] = str(finding.pk)
+            data[f"pii_findings-{i}-document"] = str(doc.pk)
+            if finding.is_fine:
+                data[f"pii_findings-{i}-is_fine"] = "on"
+
+        response = admin_client.post(
+            reverse("admin:pdf_toolkit_document_change", args=[doc.pk]),
+            data,
+            follow=True,
+        )
+        assert response.status_code == 200
+        doc.refresh_from_db()
+        assert doc.extraction_status == Document.ExtractionStatus.FAILED
+        assert doc.publish_status == PublishStatus.NEEDS_REVIEW
+        assert client.get(reverse("pdf_toolkit:document-file", args=[doc.pk])).status_code == 404
+        assert search_pages("Coordinator") == []
+
     def test_admin_preview_png_and_check_pii_command(self, admin_client):
         pdf_bytes = _build_pdf_with_pages([f"Student Mobile: 9876543210\nAadhaar: {VALID_AADHAAR}"])
         doc = Document.objects.create(
