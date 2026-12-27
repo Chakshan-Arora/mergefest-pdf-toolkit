@@ -810,6 +810,29 @@ describe("PdfViewer", () => {
     expect(scroller.scrollTop).toBe(600);
   });
 
+  it("ignores late onPageChange values after the reader has scrolled on", async () => {
+    pdf = fakePdf([PAGE, PAGE, PAGE, PAGE]);
+    const onPageChange = vi.fn();
+    const { rerender } = render(
+      <PdfViewer url="/notice.pdf" page={1} onPageChange={onPageChange} />,
+    );
+    await findPage("Page 1 of 4");
+
+    const scroller = document.querySelector(".ptk-scroll");
+    // Scroll to page 2 (starts at 824), then page 4 (starts at 2472).
+    fireEvent.scroll(scroller, { target: { scrollTop: 600 } });
+    await findPage("Page 2 of 4");
+    fireEvent.scroll(scroller, { target: { scrollTop: 2400 } });
+    await findPage("Page 4 of 4");
+    expect(onPageChange.mock.calls).toEqual([[2], [4]]);
+
+    // Parent passes back the older reported page 2: scroll position must stay at 2400.
+    rerender(<PdfViewer url="/notice.pdf" page={2} onPageChange={onPageChange} />);
+    await act(() => Promise.resolve());
+    expect(scroller.scrollTop).toBe(2400);
+    await findPage("Page 4 of 4");
+  });
+
   it("keeps initialPage working when page is not passed", async () => {
     const { rerender } = render(<PdfViewer url="/notice.pdf" initialPage={2} />);
     await findPage("Page 2 of 3");

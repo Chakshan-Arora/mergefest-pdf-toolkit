@@ -157,6 +157,10 @@ function Viewer({
   const firstPage = useRef(startPage);
   const alignInitialPage = useRef(startPage > 1);
   const prevControlledPage = useRef(hasControlledPage ? startPage : null);
+  // Pages reported via onPageChange, in order, so late/debounced echoes
+  // from the parent don't snap the scroll position back.
+  const reportedPages = useRef([]);
+  const syncingControlledPage = useRef(false);
   // Set by Fit page: the page to bring to the top once the new layout is drawn.
   const fitAlignPage = useRef(null);
   const committed = useRef(null);
@@ -228,6 +232,9 @@ function Viewer({
       if (pageRef.current === number) return;
       pageRef.current = number;
       setPage(number);
+      if (!syncingControlledPage.current) {
+        reportedPages.current.push(number);
+      }
       onPageChange?.(number);
     },
     [onPageChange],
@@ -721,11 +728,23 @@ function Viewer({
     const next = wholePage(controlledPage);
     if (prevControlledPage.current === next) return undefined;
     prevControlledPage.current = next;
+    const reportedIndex = reportedPages.current.indexOf(next);
+    if (reportedIndex !== -1) {
+      reportedPages.current.splice(0, reportedIndex + 1);
+      return undefined;
+    }
     if (next === pageRef.current && !alignInitialPage.current) return undefined;
     if (layout.length > 0) {
       let cancelled = false;
       queueMicrotask(() => {
-        if (!cancelled) scrollToPage(next);
+        if (!cancelled) {
+          syncingControlledPage.current = true;
+          try {
+            scrollToPage(next);
+          } finally {
+            syncingControlledPage.current = false;
+          }
+        }
       });
       return () => {
         cancelled = true;
