@@ -833,6 +833,21 @@ describe("PdfViewer", () => {
     await findPage("Page 4 of 4");
   });
 
+  it("scrolls when page changes even without onPageChange after manual scrolling", async () => {
+    pdf = fakePdf([PAGE, PAGE, PAGE, PAGE]);
+    const { rerender } = render(<PdfViewer url="/notice.pdf" page={1} />);
+    await findPage("Page 1 of 4");
+
+    const scroller = document.querySelector(".ptk-scroll");
+    fireEvent.scroll(scroller, { target: { scrollTop: 600 } });
+    await findPage("Page 2 of 4");
+    fireEvent.scroll(scroller, { target: { scrollTop: 2400 } });
+    await findPage("Page 4 of 4");
+
+    rerender(<PdfViewer url="/notice.pdf" page={2} />);
+    await findPage("Page 2 of 4");
+  });
+
   it("keeps initialPage working when page is not passed", async () => {
     const { rerender } = render(<PdfViewer url="/notice.pdf" initialPage={2} />);
     await findPage("Page 2 of 3");

@@ -232,7 +232,7 @@ function Viewer({
       if (pageRef.current === number) return;
       pageRef.current = number;
       setPage(number);
-      if (!syncingControlledPage.current) {
+      if (onPageChange && !syncingControlledPage.current) {
         reportedPages.current.push(number);
       }
       onPageChange?.(number);
