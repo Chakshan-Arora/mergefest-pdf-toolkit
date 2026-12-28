@@ -154,6 +154,44 @@ Tables without lines around every cell, and tables in scanned pages, aren't read
 
 pdfplumber is slow on pages with lines: about 0.1 seconds a page, so a 300-page PDF full of tables can add about 30 seconds to indexing.
 
+### Digital signatures
+
+Many notices are digitally signed by the office that issued them. With the optional `signatures` extra, each uploaded PDF's signatures are checked after its text is read, and `signature` in the API says who signed it and whether it changed afterwards:
+
+```sh
+pip install "django-pdf-toolkit[signatures] @ git+https://github.com/IMGIITRoorkee/mergefest-pdf-toolkit#subdirectory=backend"
+python manage.py migrate
+python manage.py check_signatures   # for documents uploaded before
+```
+
+Pass it to the viewer to show a badge above the pages: `<PdfViewer url={doc.fileUrl} signature={doc.signature} />`.
+
+A signature never shows that a notice is genuine, only who signed the file and whether it changed, so the badge never says "genuine" or "official".
+
+| `state` | Badge |
+|---|---|
+| `verified` | Signed by {name} · not changed since |
+| `unlisted` | Signed by {name} · signer not on this site's list |
+| `updated` | Signed by {name} · something allowed was added later (a filled field or another signature) |
+| `changed` | Changed after {name} signed it |
+| `untrusted` | Signed by {name} · certificate not recognised |
+| `expired` | Signed by {name} · certificate has expired, and nothing shows the file was signed before that |
+| `revoked` | Signed by {name} · certificate was cancelled |
+| `unchecked` | Signed by {name} · couldn't check if the certificate was cancelled |
+| `stamp` | No digital signature. The "Digitally signed by" text alone proves nothing |
+| `scan` | Scanned copy · the signature can't be checked |
+| `damaged` | Couldn't check this signature |
+
+With several signatures, `state` is the most serious of them and `signatures` lists each. `listed` is `false` when a signer isn't one of `PDF_TOOLKIT_EXPECTED_SIGNERS`, and the badge says so whatever the state. A file with no signature and no such stamp has `"signature": null`.
+
+| Setting | Default | |
+|---|---|---|
+| `PDF_TOOLKIT_TRUSTED_ROOTS` | the CCA India roots in [`pdf_toolkit/trust/`](backend/pdf_toolkit/trust/README.md) | Certificate files or folders to trust instead |
+| `PDF_TOOLKIT_EXPECTED_SIGNERS` | `()` (any) | Signer names or organisations this site expects. Others have `"listed": false`, and show as `unlisted` if nothing else is wrong |
+| `PDF_TOOLKIT_CHECK_REVOCATION` | `True` | Whether to ask the issuer if a certificate was cancelled. This needs outbound HTTP, and takes at most 5 seconds a file. Without Celery that time is part of the upload |
+
+Run `check_signatures` again after changing any of these. It doesn't read the text again. A certificate that expires stays good for a file first checked while it was valid; the result then shows as `unchecked`, because cancellation isn't looked up for a past date. Signatures on the PDFs of registered app models aren't checked yet.
+
 ### Duplicate and revised notices
 
 When a document's text is stored, it's compared with the others. If it's another copy of a notice (the same file, the same text exported again, or a scan of it) or a revision of one, the older document gets a link to the newer one. Search then shows only the latest version, with the number of older ones in `olderVersions`. A newer version that is still waiting for a privacy review replaces nothing yet: the older one stays in search until the newer one is published. Older versions can still be opened: `documents/<id>/` says what replaced them. If a search matches only a replaced version, say for a date that was later corrected, `replacedMatches` counts those, and `all=1` shows them.
@@ -242,7 +280,7 @@ setWorkerSrc(workerSrc);
 
 // The viewer fills its container, so give the container a height.
 <div style={{ height: "80vh" }}>
-  <PdfViewer url="/api/pdf/documents/12/file/" initialPage={2} onPageChange={(page) => {}} />
+  <PdfViewer url="/api/pdf/documents/12/file/" initialPage={2} onPageChange={(page) => {}} initialZoom="fit-width" onZoomChange={(zoom) => {}} />
 </div>
 
 // document is one item from GET /api/pdf/documents/.
@@ -256,7 +294,8 @@ setWorkerSrc(workerSrc);
 | Component | Props |
 | --- | --- |
 | `PdfThumbnail` | `url` (required PDF fallback), `thumbnailUrl` (optional first-page server preview), `page` (default 1), `width` in pixels (default 120), `className`, `label` (accessible label, defaults to `Page <n>`), `decorative` (default false; hides the thumbnail from screen readers) |
-| `PdfViewer` | `url` (required), `title`, `fileName` (suggested download name), `initialPage` (default 1; rounded, and anything that isn't a number opens page 1), `onPageChange(page)`, `theme` (`"auto"`, `"light"` or `"dark"`; default `"auto"`), `dimPages`, `fillable` (default `false`, see [Filling in forms](#filling-in-forms)), `className`, `style` |
+| `PdfViewer` | `url` (required), `title`, `fileName` (suggested download name), `initialPage` (default 1; rounded, and anything that isn't a number opens page 1), `onPageChange(page)`, `initialZoom` (default `"fit-width"`), `onZoomChange(zoom)`, `theme` (`"auto"`, `"light"` or `"dark"`; default `"auto"`), `dimPages`, `fillable` (default `false`, see [Filling in forms](#filling-in-forms)), `className`, `style` |
+
 
 `title` shows the notice's title in the toolbar and names the viewer for screen readers. Pass `title={true}` to use the title stored in the PDF instead; if it has none, nothing is shown. Long titles are cut off with "…", with the full title on hover.
 
@@ -267,6 +306,8 @@ The toolbar's "Dim pages" button (a moon) shows the pages light on dark, for rea
 Dimming keeps colours. White paper becomes dark grey (#181818) and black text light grey, and every other colour keeps its hue and is made lighter or darker so it stands out from the page about as much as it did from white paper: red text stays red and readable, links stay blue, and light shading such as zebra rows and pale yellow headers stays visible as a darker tint. Photos and logos (images in the PDF) keep their real colours, and highlight annotations stay highlighted, a little darker so they aren't glaring. A page whose images cover three quarters of it or more is treated as a scan and dimmed like any other page. Logos drawn as shapes rather than images are dimmed like text, keeping their colours.
 
 The browser does the dimming as it paints the page (an SVG filter), so pressing the button never draws the page again, and nothing else changes: thumbnails, downloads, printing and the PDF itself stay as they are. It's tested in Chrome; check Safari and Firefox before relying on it there.
+
+A PDF that has an outline, the list of chapters a desktop PDF reader shows in a side panel, gets a **Contents** button at the left of the toolbar. It opens the outline beside the pages. Entries with entries under them open and close, and start open if the PDF says so. Choosing an entry goes to its page, and to the place on it if the PDF says where, even if that page hasn't been drawn yet; `onPageChange` reports the page. An entry that points to a website is followed only if it is `http`, `https` or `mailto`, and an entry whose destination is broken says so without stopping the others. When the viewer is narrower than 560px, as on a phone, the contents cover the pages and close once you choose. From the keyboard, the button opens the contents and moves focus to the first entry, and Escape closes them and puts focus back on the button. A PDF with no outline has no button. `samples/hostel-mess-handbook.pdf` has a nested one.
 
 `PdfThumbnail` loads the server preview when it scrolls near the screen. If no preview URL is provided or its image fails to load, it falls back to rendering the PDF in the browser.
 
