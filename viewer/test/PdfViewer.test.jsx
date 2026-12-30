@@ -848,6 +848,53 @@ describe("PdfViewer", () => {
     await findPage("Page 2 of 4");
   });
 
+  it("can jump back to the initial page after jumping away", async () => {
+    pdf = fakePdf([PAGE, PAGE, PAGE, PAGE, PAGE]);
+    const onPageChange = vi.fn();
+    const { rerender } = render(
+      <PdfViewer url="/notice.pdf" page={5} onPageChange={onPageChange} />,
+    );
+    await findPage("Page 5 of 5");
+
+    rerender(<PdfViewer url="/notice.pdf" page={3} onPageChange={onPageChange} />);
+    await findPage("Page 3 of 5");
+
+    rerender(<PdfViewer url="/notice.pdf" page={5} onPageChange={onPageChange} />);
+    await findPage("Page 5 of 5");
+  });
+
+  it("allows jumping to a page after debounced scroll echoes and real jumps", async () => {
+    pdf = fakePdf([PAGE, PAGE, PAGE, PAGE]);
+    const onPageChange = vi.fn();
+    const { rerender } = render(
+      <PdfViewer url="/notice.pdf" page={1} onPageChange={onPageChange} />,
+    );
+    await findPage("Page 1 of 4");
+
+    // Scroll 2 -> 3 -> 2, parent debounces and passes back 2, then jumps to 3.
+    const scroller = document.querySelector(".ptk-scroll");
+    fireEvent.scroll(scroller, { target: { scrollTop: 600 } });
+    await findPage("Page 2 of 4");
+    fireEvent.scroll(scroller, { target: { scrollTop: 1500 } });
+    await findPage("Page 3 of 4");
+    fireEvent.scroll(scroller, { target: { scrollTop: 600 } });
+    await findPage("Page 2 of 4");
+
+    rerender(<PdfViewer url="/notice.pdf" page={2} onPageChange={onPageChange} />);
+    await act(() => Promise.resolve());
+
+    rerender(<PdfViewer url="/notice.pdf" page={3} onPageChange={onPageChange} />);
+    await findPage("Page 3 of 4");
+
+    // Real jump clears leftover logged entries (e.g. if parent only logs onPageChange).
+    fireEvent.scroll(scroller, { target: { scrollTop: 600 } });
+    await findPage("Page 2 of 4");
+    rerender(<PdfViewer url="/notice.pdf" page={4} onPageChange={onPageChange} />);
+    await findPage("Page 4 of 4");
+    rerender(<PdfViewer url="/notice.pdf" page={2} onPageChange={onPageChange} />);
+    await findPage("Page 2 of 4");
+  });
+
   it("keeps initialPage working when page is not passed", async () => {
     const { rerender } = render(<PdfViewer url="/notice.pdf" initialPage={2} />);
     await findPage("Page 2 of 3");

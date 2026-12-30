@@ -25,12 +25,15 @@ import { saveDimPages, useDimPagesChoice, useThemeIsDark } from "./dimPages.js";
 import PdfPage from "./PdfPage.jsx";
 import SignatureBadge from "./SignatureBadge.jsx";
 import Toolbar from "./Toolbar.jsx";
+import Contents from "./Contents.jsx";
 import useDocument, { isMissingWorkerError, MISSING_WORKER_MESSAGE } from "./useDocument.js";
 import useDocumentTitle from "./useDocumentTitle.js";
 import useElementSize from "./useElementSize.js";
 import useForm from "./useForm.js";
+import useOutline from "./useOutline.js";
 import usePageSizes from "./usePageSizes.js";
 import { resolveDestination } from "./links.js";
+import { openByDefault } from "./outline.js";
 
 // Used before the viewer has been measured, e.g. in tests.
 const FALLBACK_VIEW_WIDTH = 800;
@@ -42,6 +45,11 @@ const FALLBACK_VIEW_HEIGHT = 800;
 const COMPACT_BELOW = 480;
 const COMPACT_WITH_TITLE_BELOW = 520;
 const FILL_IN_LABEL_WIDTH = 90;
+// The contents button is about this wide, with its gap.
+const CONTENTS_BUTTON_WIDTH = 40;
+// Below this viewer width the contents cover the pages, instead of sitting
+// beside them, so that no sliver of a page is left next to them.
+const CONTENTS_OVERLAY_BELOW = 560;
 // Text layers are built for this many pages either side of the ones on
 // screen. Text is cheap next to a canvas, and it lets a screen reader read on
 // past the pages that are drawn.
@@ -59,6 +67,7 @@ export function textWindow(nearby, pageCount, focused) {
 }
 
 let nextFilterId = 0;
+let nextContentsPanelId = 0;
 
 const pagesLabel = (count) => `${count} ${count === 1 ? "page" : "pages"}`;
 
@@ -137,11 +146,30 @@ function Viewer({
   // The toolbar adapts to the viewer's width, not the window's: an app may
   // put the viewer in a narrow column on a wide screen.
   const viewer = useElementSize(viewerRef);
+  const outline = useOutline(pdf);
   const compact =
     viewer.width > 0 &&
     viewer.width <
       (shownTitle ? COMPACT_WITH_TITLE_BELOW : COMPACT_BELOW) +
-        (fillableForm ? FILL_IN_LABEL_WIDTH : 0);
+        (fillableForm ? FILL_IN_LABEL_WIDTH : 0) +
+        (outline ? CONTENTS_BUTTON_WIDTH : 0);
+
+  // The outline the contents were opened for, so another document starts with them closed.
+  const [contentsFor, setContentsFor] = useState(null);
+  // Which entries are open, for the outline they were chosen in.
+  const [openEntries, setOpenEntries] = useState({ outline: null, ids: null });
+  const contentsButton = useRef(null);
+  // useId needs React 18, and the viewer still supports 16.8.
+  const [contentsId] = useState(() => `ptk-contents-panel-${(nextContentsPanelId += 1)}`);
+  const contentsShown = Boolean(outline) && contentsFor === outline;
+  const contentsOverlay = viewer.width > 0 && viewer.width < CONTENTS_OVERLAY_BELOW;
+  const expandedEntries = useMemo(
+    () =>
+      openEntries.outline === outline && openEntries.ids
+        ? openEntries.ids
+        : new Set(outline ? openByDefault(outline) : []),
+    [openEntries, outline],
+  );
 
   const parsedInitialZoom = normalizeInitialZoom(initialZoom);
   const isFitWidthMode = parsedInitialZoom === "fit-width";
@@ -228,11 +256,11 @@ function Viewer({
   };
 
   const changePage = useCallback(
-    (number) => {
+    (number, { record = true } = {}) => {
       if (pageRef.current === number) return;
       pageRef.current = number;
       setPage(number);
-      if (onPageChange && !syncingControlledPage.current) {
+      if (record && onPageChange && !syncingControlledPage.current) {
         reportedPages.current.push(number);
       }
       onPageChange?.(number);
@@ -270,7 +298,7 @@ function Viewer({
     try {
       const resolved = await resolveDestination(pdf, destination);
 
-      if (!resolved) return;
+      if (!resolved) return false;
 
       const { pageNumber, type, args } = resolved;
 
@@ -321,9 +349,33 @@ function Viewer({
         offsetY,
         offsetX,
       });
+      return true;
     } catch (error) {
       console.error("Could not open PDF destination:", error);
+      return false;
     }
+  }
+
+  function closeContents() {
+    setContentsFor(null);
+    // The panel had focus, which would otherwise be lost with it.
+    contentsButton.current?.focus();
+  }
+
+  function toggleEntry(id) {
+    const ids = new Set(expandedEntries);
+    if (!ids.delete(id)) ids.add(id);
+    setOpenEntries({ outline, ids });
+  }
+
+  async function openEntry(entry) {
+    if (!(await goToDestination(entry.dest))) {
+      // An entry whose destination is broken is only that entry's problem.
+      announce(`Couldn't open ${entry.title}`);
+      return;
+    }
+    // Over the pages, the contents have done their job once you've chosen.
+    if (contentsOverlay) closeContents();
   }
 
   // Fit the page being read in the view, and show all of it from its top edge.
@@ -692,7 +744,7 @@ function Viewer({
     } else if (!previous || !previous.width || !previous.height || alignInitialPage.current) {
       const target = Math.min(Math.max(firstPage.current, 1), layout.length);
       el.scrollTop = layout[target - 1].top - PAGE_GAP;
-      changePage(target);
+      changePage(target, { record: false });
     } else {
       // Keep the unrounded anchor across consecutive layout changes. Only a
       // reader scroll or explicit navigation starts a new reading position.
@@ -728,12 +780,13 @@ function Viewer({
     const next = wholePage(controlledPage);
     if (prevControlledPage.current === next) return undefined;
     prevControlledPage.current = next;
-    const reportedIndex = reportedPages.current.indexOf(next);
+    const reportedIndex = reportedPages.current.lastIndexOf(next);
     if (reportedIndex !== -1) {
       reportedPages.current.splice(0, reportedIndex + 1);
       return undefined;
     }
     if (next === pageRef.current && !alignInitialPage.current) return undefined;
+    reportedPages.current = [];
     if (layout.length > 0) {
       let cancelled = false;
       queueMicrotask(() => {
@@ -882,6 +935,11 @@ function Viewer({
         onToggleFullscreen={toggleFullscreen}
         dimmed={dimmed}
         onToggleDim={() => saveDimPages(!dimmed)}
+        hasContents={Boolean(outline)}
+        contentsOpen={contentsShown}
+        contentsId={contentsId}
+        contentsButtonRef={contentsButton}
+        onToggleContents={() => setContentsFor(contentsShown ? null : outline)}
       />
       <SignatureBadge signature={signature} />
       {form && <form.Bar />}
@@ -894,22 +952,39 @@ function Viewer({
         </div>
       )}
       <div
-        className={gesturePreview?.active ? "ptk-scroll ptk-scroll-pinching" : "ptk-scroll"}
-        ref={scrollRef}
-        onClick={focusPages}
-        onKeyDown={handleKeyDown}
-        onScroll={(event) => recordScroll(event.currentTarget)}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerEnd}
-        onPointerCancel={handlePointerEnd}
-        style={{ overflowAnchor: "none" }}
-        // Focusable so the pages can be scrolled with the arrow keys.
-        tabIndex={0}
-        role="region"
-        aria-label={regionLabel}
+        className="ptk-body"
+        data-contents={contentsShown ? (contentsOverlay ? "overlay" : "side") : undefined}
       >
-        {content}
+        {outline && (
+          <Contents
+            id={contentsId}
+            items={outline}
+            open={contentsShown}
+            overlay={contentsOverlay}
+            expanded={expandedEntries}
+            onToggle={toggleEntry}
+            onChoose={openEntry}
+            onClose={closeContents}
+          />
+        )}
+        <div
+          className={gesturePreview?.active ? "ptk-scroll ptk-scroll-pinching" : "ptk-scroll"}
+          ref={scrollRef}
+          onClick={focusPages}
+          onKeyDown={handleKeyDown}
+          onScroll={(event) => recordScroll(event.currentTarget)}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+          style={{ overflowAnchor: "none" }}
+          // Focusable so the pages can be scrolled with the arrow keys.
+          tabIndex={0}
+          role="region"
+          aria-label={regionLabel}
+        >
+          {content}
+        </div>
       </div>
       {dimmed && <DimFilter id={filterId} />}
       {fillableForm && <fillableForm.Footer />}
