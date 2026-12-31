@@ -895,6 +895,50 @@ describe("PdfViewer", () => {
     await findPage("Page 2 of 4");
   });
 
+  it("expires old reportedPages so scrolling 1 -> 2 -> 1 with a debounced parent doesn't block jumping to 2", async () => {
+    pdf = fakePdf([PAGE, PAGE, PAGE]);
+    const onPageChange = vi.fn();
+    const { rerender } = render(
+      <PdfViewer url="/notice.pdf" page={1} onPageChange={onPageChange} />,
+    );
+    await findPage("Page 1 of 3");
+
+    const scroller = document.querySelector(".ptk-scroll");
+    fireEvent.scroll(scroller, { target: { scrollTop: 600 } });
+    await findPage("Page 2 of 3");
+    fireEvent.scroll(scroller, { target: { scrollTop: 0 } });
+    await findPage("Page 1 of 3");
+
+    // Wait for reportedPages to expire after scrolling stops (parent's page stayed 1).
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    rerender(<PdfViewer url="/notice.pdf" page={2} onPageChange={onPageChange} />);
+    await findPage("Page 2 of 3");
+  });
+
+  it("expires old reportedPages when parent only logs onPageChange (scroll 2 -> 3 -> 2, then jump to 3)", async () => {
+    pdf = fakePdf([PAGE, PAGE, PAGE]);
+    const logged = [];
+    const { rerender } = render(
+      <PdfViewer url="/notice.pdf" page={1} onPageChange={(p) => logged.push(p)} />,
+    );
+    await findPage("Page 1 of 3");
+
+    const scroller = document.querySelector(".ptk-scroll");
+    fireEvent.scroll(scroller, { target: { scrollTop: 600 } });
+    await findPage("Page 2 of 3");
+    fireEvent.scroll(scroller, { target: { scrollTop: 1500 } });
+    await findPage("Page 3 of 3");
+    fireEvent.scroll(scroller, { target: { scrollTop: 600 } });
+    await findPage("Page 2 of 3");
+    expect(logged).toEqual([2, 3, 2]);
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    rerender(<PdfViewer url="/notice.pdf" page={3} onPageChange={(p) => logged.push(p)} />);
+    await findPage("Page 3 of 3");
+  });
+
   it("keeps initialPage working when page is not passed", async () => {
     const { rerender } = render(<PdfViewer url="/notice.pdf" initialPage={2} />);
     await findPage("Page 2 of 3");

@@ -55,6 +55,7 @@ const CONTENTS_OVERLAY_BELOW = 560;
 // past the pages that are drawn.
 const TEXT_PAGES_AROUND = 3;
 const WHEEL_ZOOM_COMMIT_MS = 150;
+const REPORTED_PAGE_EXPIRY_MS = 250;
 
 /** The pages whose text is loaded: from..to, plus a page that has focus. */
 export function textWindow(nearby, pageCount, focused) {
@@ -188,7 +189,28 @@ function Viewer({
   // Pages reported via onPageChange, in order, so late/debounced echoes
   // from the parent don't snap the scroll position back.
   const reportedPages = useRef([]);
+  const reportedPagesTimer = useRef(null);
   const syncingControlledPage = useRef(false);
+
+  const clearReportedPages = useCallback(() => {
+    reportedPages.current = [];
+    if (reportedPagesTimer.current !== null) {
+      clearTimeout(reportedPagesTimer.current);
+      reportedPagesTimer.current = null;
+    }
+  }, []);
+
+  const scheduleReportedPagesExpiry = useCallback(() => {
+    if (reportedPagesTimer.current !== null) {
+      clearTimeout(reportedPagesTimer.current);
+    }
+    reportedPagesTimer.current = setTimeout(() => {
+      reportedPages.current = [];
+      reportedPagesTimer.current = null;
+    }, REPORTED_PAGE_EXPIRY_MS);
+  }, []);
+
+  useEffect(() => () => clearReportedPages(), [clearReportedPages]);
   // Set by Fit page: the page to bring to the top once the new layout is drawn.
   const fitAlignPage = useRef(null);
   const committed = useRef(null);
@@ -262,10 +284,11 @@ function Viewer({
       setPage(number);
       if (record && onPageChange && !syncingControlledPage.current) {
         reportedPages.current.push(number);
+        scheduleReportedPagesExpiry();
       }
       onPageChange?.(number);
     },
-    [onPageChange],
+    [onPageChange, scheduleReportedPagesExpiry],
   );
 
   const scrollToPage = useCallback(
@@ -417,6 +440,7 @@ function Viewer({
     previous.focus = null;
     previous.restoreFocus = null;
     setScroll({ scrollTop: top, scrollLeft: left });
+    if (reportedPages.current.length) scheduleReportedPagesExpiry();
     if (movedVertically) changePage(currentPage(layout, top, viewHeight));
   }
 
@@ -786,7 +810,7 @@ function Viewer({
       return undefined;
     }
     if (next === pageRef.current && !alignInitialPage.current) return undefined;
-    reportedPages.current = [];
+    clearReportedPages();
     if (layout.length > 0) {
       let cancelled = false;
       queueMicrotask(() => {
@@ -806,7 +830,7 @@ function Viewer({
     firstPage.current = next;
     alignInitialPage.current = next > 1;
     return undefined;
-  }, [controlledPage, layout.length, scrollToPage]);
+  }, [controlledPage, layout.length, scrollToPage, clearReportedPages]);
 
   const lastFocusPageRef = useRef(null);
   useLayoutEffect(() => {
